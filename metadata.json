@@ -1,0 +1,10 @@
+{
+  "name": "Remix Remix RAHBAR AI",
+  "description": "One Agent. Multiple Intelligence. One Workspace. Complete Control. A full-stack Personal AI Operating System.",
+  "requestFramePermissions": [
+    "microphone"
+  ],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
