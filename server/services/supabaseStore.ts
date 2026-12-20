@@ -839,6 +839,71 @@ export function scheduleSupabaseSync(db: RahbarDatabase): void {
   }, 200);
 }
 
+export interface ImmediateDeleteResult {
+  configured: boolean;
+  deleted: boolean;
+  error?: string;
+}
+
+/**
+ * Immediately deletes specific rows from Supabase (in addition to normal diff sync)
+ * so UI delete actions confirm real remote deletion instead of only queuing it.
+ */
+export async function deleteRowsFromSupabaseNow(
+  collectionKey: CollectionKey,
+  ids: string[]
+): Promise<ImmediateDeleteResult> {
+  const cleanIds = ids.map((id) => String(id).trim()).filter(Boolean);
+  const spec = TABLE_SPECS.find((s) => s.key === collectionKey);
+  if (!spec || cleanIds.length === 0) {
+    return { configured: getEnvConfig().hasSupabase, deleted: true };
+  }
+
+  const cfg = getEnvConfig();
+  if (!cfg.hasSupabase) {
+    // Still prune local snapshot map so future connections don't treat it as stale
+    const snap = lastSynced.get(collectionKey);
+    if (snap) {
+      for (const id of cleanIds) snap.delete(id);
+    }
+    return { configured: false, deleted: false };
+  }
+
+  try {
+    for (let j = 0; j < cleanIds.length; j += 50) {
+      const chunk = cleanIds.slice(j, j + 50);
+      const encoded = chunk.map((id) => encodeURIComponent(id)).join(',');
+      const res = await supabaseFetch(`${spec.table}?id=in.(${encoded})`, {
+        method: 'DELETE',
+        headers: getHeaders({ Prefer: 'return=minimal' }),
+      });
+      if (!res.ok) {
+        const errText = await res.text().catch(() => '');
+        const msg = `Supabase delete failed on "${spec.table}" (${res.status}): ${errText.slice(0, 140)}`;
+        syncState.status = 'error';
+        syncState.lastError = msg;
+        console.error('[RAHBAR Supabase]', msg);
+        return { configured: true, deleted: false, error: msg };
+      }
+    }
+
+    const snap = lastSynced.get(collectionKey);
+    if (snap) {
+      for (const id of cleanIds) snap.delete(id);
+    }
+    syncState.status = 'synced';
+    syncState.lastSyncedAt = new Date().toISOString();
+    syncState.lastError = null;
+    return { configured: true, deleted: true };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : 'Supabase delete request failed.';
+    syncState.status = 'error';
+    syncState.lastError = msg;
+    console.error('[RAHBAR Supabase]', msg);
+    return { configured: true, deleted: false, error: msg };
+  }
+}
+
 export interface SupabaseSyncTestResult {
   ok: boolean;
   message: string;

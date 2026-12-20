@@ -5,9 +5,13 @@ import { v4 as uuidv4 } from 'uuid';
 import { ResearchSource } from '../../../src/types/rahbar.ts';
 import { getEnvConfig } from '../../config/env.ts';
 import { getDb, saveDb, UPLOADS_DIR } from '../database.ts';
+import { extractAndSanitizeSvg } from './svgSanitizer.ts';
+import { formatEditPlanBrief, sanitizeImageEditPlan } from './imageEditPlan.ts';
+import type { ImageEditPlan } from '../../../src/types/rahbar.ts';
 
 let cachedMainAi: { key: string; client: GoogleGenAI } | null = null;
 let cachedAudioAi: { key: string; client: GoogleGenAI } | null = null;
+let cachedLiveAi: { key: string; client: GoogleGenAI } | null = null;
 
 function createGeminiClient(): GoogleGenAI {
   const { hasGemini, geminiKey } = getEnvConfig();
@@ -54,6 +58,30 @@ function getAudioGeminiClient(): GoogleGenAI {
     };
   }
   return cachedAudioAi.client;
+}
+
+export function getLiveGeminiClient(): GoogleGenAI {
+  const { hasGemini, geminiKey } = getEnvConfig();
+  if (!hasGemini) {
+    throw new Error(
+      'Configuration Required: GEMINI_API_KEY is not configured on the server.'
+    );
+  }
+  if (!cachedLiveAi || cachedLiveAi.key !== geminiKey) {
+    cachedLiveAi = {
+      key: geminiKey,
+      client: new GoogleGenAI({
+        apiKey: geminiKey,
+        apiVersion: 'v1beta',
+        httpOptions: {
+          headers: {
+            'User-Agent': 'aistudio-build',
+          },
+        },
+      }),
+    };
+  }
+  return cachedLiveAi.client;
 }
 
 // Ultra-fast, high-availability Gemini-only model fallback order
@@ -763,4 +791,420 @@ export async function transcribeAudioWithGemini(params: {
     });
     throw formatGeminiError(err);
   }
+}
+
+export async function generateSvgIllustrationWithGemini(params: {
+  userId: string;
+  subType: string;
+  prompt: string;
+}): Promise<{
+  svg: string;
+  briefMarkdown: string;
+  modelUsed: string;
+  latencyMs: number;
+}> {
+  const ai = createGeminiClient();
+  const candidates = ['gemini-helium', 'gemini-3.5-flash-lite'] as const;
+  const startedAt = Date.now();
+  const isWide = /thumbnail|banner|cover|header/i.test(params.subType);
+  const viewBox = isWide ? '0 0 1280 720' : '0 0 800 800';
+  const width = isWide ? 1280 : 800;
+  const height = isWide ? 720 : 800;
+
+  const systemInstruction = `You are a master vector illustrator creating clean, vivid, layered SVG artwork.
+Return ONLY a single complete standalone <svg xmlns="http://www.w3.org/2000/svg" viewBox="${viewBox}" width="${width}" height="${height}">...</svg> document — no markdown fences, no commentary before or after.
+Design guidelines:
+- Use rich <defs> with linearGradient/radialGradient, layered foreground/midground/background depth, soft shadows, atmospheric highlights, and crisp geometric/organic paths.
+- Make the subject large, centered, balanced, and unmistakably recognizable.
+- Never include <script>, <foreignObject>, external links, or inline event handlers (no onclick/onload).
+- Keep the code clean and self-contained with refined colors.`;
+
+  const userPrompt = `Style / Format: ${params.subType}\nSubject: ${params.prompt}\nCreate a polished, visually striking vector illustration.`;
+
+  let usedModel: string = candidates[0];
+  let lastError: unknown = null;
+
+  for (let i = 0; i < candidates.length; i++) {
+    usedModel = candidates[i];
+    try {
+      const interaction = await ai.interactions.create({
+        model: usedModel,
+        input: userPrompt,
+        system_instruction: systemInstruction,
+        generation_config: {
+          thinking_level: 'low',
+        },
+        store: false,
+      });
+
+      const raw = (interaction.output_text || '').trim();
+      const svg = extractAndSanitizeSvg(raw);
+      if (!svg) {
+        throw new Error('Model did not return a valid SVG illustration.');
+      }
+
+      const latencyMs = Date.now() - startedAt;
+      recordUsage({
+        userId: params.userId,
+        modelId: usedModel,
+        operation: 'creative_svg_image',
+        inputTokens: estimateTokens(systemInstruction + userPrompt),
+        outputTokens: estimateTokens(svg),
+        latencyMs,
+        status: 'success',
+      });
+
+      const briefMarkdown = `**Rendered Format:** Standalone Vector Illustration (SVG · ${width}×${height})  \n**Engine:** \`${usedModel}\` (Free-tier compatible — no paid image key required)  \n**Prompt:** ${params.prompt}\n\nYou can preview the artwork above, download the lossless **SVG**, or export a high-resolution **PNG**.`;
+
+      return { svg, briefMarkdown, modelUsed: usedModel, latencyMs };
+    } catch (err) {
+      lastError = err;
+      if (i === candidates.length - 1 || !isRetryableGeminiError(err)) {
+        // If first model returned invalid SVG, still allow one fallback try
+        if (i === candidates.length - 1) break;
+      }
+      await sleep(150);
+    }
+  }
+
+  recordUsage({
+    userId: params.userId,
+    modelId: usedModel,
+    operation: 'creative_svg_image',
+    inputTokens: estimateTokens(userPrompt),
+    outputTokens: 0,
+    latencyMs: Date.now() - startedAt,
+    status: 'error',
+  });
+  throw formatGeminiError(lastError);
+}
+
+export async function generateSpeechWavWithGemini(params: {
+  userId: string;
+  prompt: string;
+  subType: string;
+  voice?: 'Kore' | 'Puck' | 'Charon' | 'Fenrir' | 'Zephyr';
+}): Promise<{
+  wavBuffer: Buffer;
+  scriptUsed: string;
+  modelUsed: string;
+  latencyMs: number;
+}> {
+  const audioAi = getAudioGeminiClient();
+  const modelId = 'gemini-3.8-flash-lite-tts';
+  const startedAt = Date.now();
+  const voice = params.voice || 'Kore';
+
+  try {
+    const interaction = await audioAi.interactions.create({
+      model: modelId,
+      input: [
+        {
+          type: 'text',
+          text: params.prompt,
+          annotations: [
+            {
+              type: 'speech_metadata',
+              style:
+                params.subType === 'Voiceover'
+                  ? 'Warm, engaging, articulate narrator voiceover'
+                  : 'Clear, natural, expressive speech delivery',
+            },
+          ],
+        },
+      ],
+      response_format: { type: 'audio' },
+      generation_config: {
+        speech_config: [
+          {
+            language: 'en-US',
+            voice,
+          },
+        ],
+      },
+      store: false,
+    });
+
+    const audio = interaction.output_audio;
+    if (!audio?.data) {
+      throw new Error('No audio waveform was returned by Gemini TTS.');
+    }
+
+    const wavBuffer = Buffer.from(audio.data, 'base64');
+    const latencyMs = Date.now() - startedAt;
+
+    recordUsage({
+      userId: params.userId,
+      modelId,
+      operation: 'creative_tts_audio',
+      inputTokens: estimateTokens(params.prompt),
+      outputTokens: Math.max(50, Math.ceil(wavBuffer.length / 800)),
+      latencyMs,
+      status: 'success',
+    });
+
+    return {
+      wavBuffer,
+      scriptUsed: params.prompt,
+      modelUsed: modelId,
+      latencyMs,
+    };
+  } catch (err) {
+    recordUsage({
+      userId: params.userId,
+      modelId,
+      operation: 'creative_tts_audio',
+      inputTokens: estimateTokens(params.prompt),
+      outputTokens: 0,
+      latencyMs: Date.now() - startedAt,
+      status: 'error',
+    });
+    throw formatGeminiError(err);
+  }
+}
+
+export async function planImageEditWithGemini(params: {
+  userId: string;
+  base64Image: string;
+  mimeType: string;
+  prompt: string;
+}): Promise<{
+  editPlan: ImageEditPlan;
+  briefMarkdown: string;
+  modelUsed: string;
+  latencyMs: number;
+}> {
+  const ai = createGeminiClient();
+  const candidates = ['gemini-3.5-flash-lite', 'gemini-helium'] as const;
+  const startedAt = Date.now();
+  const cleanBase64 = params.base64Image.includes(',')
+    ? params.base64Image.split(',')[1]
+    : params.base64Image;
+
+  const systemInstruction = `You are a professional photo editor and colorist.
+Inspect the uploaded image and translate the user's editing prompt into exact numeric editing parameters.
+Guidelines:
+- Keep adjustments natural and faithful to what the user requested (e.g. "black and white" -> grayscale: 1, contrast: 1.18; "warm sunset" -> warmth: 0.6, brightness: 1.05, saturate: 1.25; "dark moody" -> brightness: 0.82, contrast: 1.28, vignette: 0.65; "vintage" -> sepia: 0.55, contrast: 1.08, warmth: 0.35, vignette: 0.4; "add text ..." -> overlayText).
+- Use tintColor (6-digit hex like "#3B82F6") + tintOpacity (0..0.5) when the user asks for neon, blue, golden, pink, or color grading tint.
+- Use cropAspect ("1:1", "16:9", "9:16", "4:5", or "original") only if requested.
+- Write a crisp 1-sentence summary describing the edits applied.`;
+
+  const editSchema = {
+    type: 'object',
+    properties: {
+      summary: { type: 'string' },
+      brightness: { type: 'number', description: '0.3 to 2.0, default 1.0' },
+      contrast: { type: 'number', description: '0.3 to 2.0, default 1.0' },
+      saturate: { type: 'number', description: '0.0 to 2.5, default 1.0' },
+      hueRotate: { type: 'number', description: '-180 to 180 degrees, default 0' },
+      sepia: { type: 'number', description: '0.0 to 1.0, default 0' },
+      grayscale: { type: 'number', description: '0.0 to 1.0, default 0' },
+      blur: { type: 'number', description: '0 to 12 px, default 0' },
+      warmth: { type: 'number', description: '-1 (cool blue) to +1 (warm amber), default 0' },
+      vignette: { type: 'number', description: '0.0 to 1.0, default 0' },
+      tintColor: { type: 'string', description: 'Hex color like #FF8800 or empty string' },
+      tintOpacity: { type: 'number', description: '0.0 to 0.6, default 0' },
+      rotation: { type: 'number', description: '0, 90, 180, or 270' },
+      flipH: { type: 'boolean' },
+      flipV: { type: 'boolean' },
+      cropAspect: {
+        type: 'string',
+        enum: ['original', '1:1', '16:9', '9:16', '4:5'],
+      },
+      overlayText: { type: 'string', description: 'Text to overlay if requested, else empty string' },
+      overlayPosition: {
+        type: 'string',
+        enum: ['top', 'center', 'bottom'],
+      },
+      overlayColor: { type: 'string', description: 'Hex color like #FFFFFF' },
+      overlayStyle: {
+        type: 'string',
+        enum: ['clean', 'banner', 'glow'],
+      },
+      borderRadius: { type: 'number', description: '0 to 80 px, default 0' },
+    },
+    required: [
+      'summary',
+      'brightness',
+      'contrast',
+      'saturate',
+      'hueRotate',
+      'sepia',
+      'grayscale',
+      'blur',
+      'warmth',
+      'vignette',
+      'rotation',
+      'flipH',
+      'flipV',
+      'cropAspect',
+      'overlayPosition',
+      'overlayColor',
+      'overlayStyle',
+      'borderRadius',
+    ],
+  };
+
+  let usedModel: string = candidates[0];
+  let lastError: unknown = null;
+
+  for (let i = 0; i < candidates.length; i++) {
+    usedModel = candidates[i];
+    try {
+      const interaction = await Promise.race([
+        ai.interactions.create({
+          model: usedModel,
+          input: [
+            {
+              type: 'image',
+              mime_type: params.mimeType,
+              data: cleanBase64,
+            },
+            {
+              type: 'text',
+              text: `Edit request: ${params.prompt}`,
+            },
+          ],
+          system_instruction: systemInstruction,
+          generation_config: { thinking_level: 'minimal' },
+          response_format: {
+            type: 'text',
+            mime_type: 'application/json',
+            schema: editSchema,
+          },
+          store: false,
+        }),
+        new Promise<never>((_, reject) =>
+          setTimeout(() => reject(new Error(`${usedModel} request timed out.`)), 20000)
+        ),
+      ]);
+
+      const raw = (interaction.output_text || '{}').trim();
+      const parsed = JSON.parse(raw);
+      const editPlan = sanitizeImageEditPlan(parsed);
+      const latencyMs = Date.now() - startedAt;
+
+      recordUsage({
+        userId: params.userId,
+        modelId: usedModel,
+        operation: 'creative_image_edit_plan',
+        inputTokens: estimateTokens(systemInstruction + params.prompt) + 250,
+        outputTokens: estimateTokens(raw),
+        latencyMs,
+        status: 'success',
+      });
+
+      return {
+        editPlan,
+        briefMarkdown: formatEditPlanBrief(editPlan, usedModel, params.prompt),
+        modelUsed: usedModel,
+        latencyMs,
+      };
+    } catch (err) {
+      lastError = err;
+      if (i === candidates.length - 1) break;
+      await sleep(150);
+    }
+  }
+
+  recordUsage({
+    userId: params.userId,
+    modelId: usedModel,
+    operation: 'creative_image_edit_plan',
+    inputTokens: estimateTokens(params.prompt) + 250,
+    outputTokens: 0,
+    latencyMs: Date.now() - startedAt,
+    status: 'error',
+  });
+  throw formatGeminiError(lastError);
+}
+
+export async function editImageAsSvgWithGemini(params: {
+  userId: string;
+  base64Image: string;
+  mimeType: string;
+  prompt: string;
+}): Promise<{
+  svg: string;
+  briefMarkdown: string;
+  modelUsed: string;
+  latencyMs: number;
+}> {
+  const ai = createGeminiClient();
+  const candidates = ['gemini-3.5-flash-lite', 'gemini-helium'] as const;
+  const startedAt = Date.now();
+  const cleanBase64 = params.base64Image.includes(',')
+    ? params.base64Image.split(',')[1]
+    : params.base64Image;
+
+  const systemInstruction = `You are a master vector illustrator.
+Carefully inspect the uploaded image and recreate it as a polished, rich, layered standalone SVG artwork while applying every edit requested by the user.
+Return ONLY a single complete <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 800" width="800" height="800">...</svg> document — no markdown fences, no commentary.
+Use rich <defs> linearGradient/radialGradient, layered depth, crisp shapes, and clean colors. Never include <script>, <foreignObject>, external URLs, or inline event handlers.`;
+
+  let usedModel: string = candidates[0];
+  let lastError: unknown = null;
+
+  for (let i = 0; i < candidates.length; i++) {
+    usedModel = candidates[i];
+    try {
+      const interaction = await Promise.race([
+        ai.interactions.create({
+          model: usedModel,
+          input: [
+            {
+              type: 'image',
+              mime_type: params.mimeType,
+              data: cleanBase64,
+            },
+            {
+              type: 'text',
+              text: `Recreate and edit this image with the following instructions: ${params.prompt}`,
+            },
+          ],
+          system_instruction: systemInstruction,
+          generation_config: { thinking_level: 'low' },
+          store: false,
+        }),
+        new Promise<never>((_, reject) =>
+          setTimeout(() => reject(new Error(`${usedModel} vector edit timed out.`)), 35000)
+        ),
+      ]);
+
+      const raw = (interaction.output_text || '').trim();
+      const svg = extractAndSanitizeSvg(raw);
+      if (!svg) {
+        throw new Error('Model did not return a valid edited SVG illustration.');
+      }
+
+      const latencyMs = Date.now() - startedAt;
+      recordUsage({
+        userId: params.userId,
+        modelId: usedModel,
+        operation: 'creative_image_edit_svg',
+        inputTokens: estimateTokens(systemInstruction + params.prompt) + 250,
+        outputTokens: estimateTokens(svg),
+        latencyMs,
+        status: 'success',
+      });
+
+      const briefMarkdown = `**Edit Mode:** Vector Restyle (SVG · 800×800)  \n**Engine:** \`${usedModel}\` (Free-tier compatible)  \n**Edit Prompt:** ${params.prompt}\n\nToggle **Before / After** above to compare with your uploaded original, or download as **PNG** or **SVG**.`;
+      return { svg, briefMarkdown, modelUsed: usedModel, latencyMs };
+    } catch (err) {
+      lastError = err;
+      if (i === candidates.length - 1) break;
+      await sleep(150);
+    }
+  }
+
+  recordUsage({
+    userId: params.userId,
+    modelId: usedModel,
+    operation: 'creative_image_edit_svg',
+    inputTokens: estimateTokens(params.prompt) + 250,
+    outputTokens: 0,
+    latencyMs: Date.now() - startedAt,
+    status: 'error',
+  });
+  throw formatGeminiError(lastError);
 }

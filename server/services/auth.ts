@@ -103,6 +103,29 @@ export function extractTokenFromRequest(req: Request): string | null {
   return cookies[COOKIE_NAME] || null;
 }
 
+export function extractTokenFromRawHeaders(
+  cookieHeader?: string,
+  authHeader?: string,
+  queryToken?: string | null
+): string | null {
+  if (authHeader && authHeader.startsWith('Bearer ')) {
+    return authHeader.slice('Bearer '.length).trim();
+  }
+  if (queryToken && queryToken.trim()) {
+    return queryToken.trim();
+  }
+  const cookies = parseCookies(cookieHeader);
+  return cookies[COOKIE_NAME] || null;
+}
+
+export function resolveUserFromToken(token: string | null): UserProfile | null {
+  if (!token) return null;
+  const payload = verifySessionToken(token);
+  if (!payload) return null;
+  const db = getDb();
+  return db.profiles.find((p) => p.id === payload.userId) || null;
+}
+
 export function requireAuth(req: AuthenticatedRequest, res: Response, next: NextFunction) {
   const token = extractTokenFromRequest(req);
   if (!token) {

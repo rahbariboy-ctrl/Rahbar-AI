@@ -3,7 +3,9 @@ import { BottomNav } from './components/layout/BottomNav';
 import { Sidebar } from './components/layout/Sidebar';
 import { TopBar } from './components/layout/TopBar';
 import { VoiceCommandHUD } from './components/layout/VoiceCommandHUD';
+import { LiveCallOverlay } from './components/live/LiveCallOverlay';
 import { AuthProvider, useAuth } from './context/AuthContext';
+import { LiveVoiceProvider } from './context/LiveVoiceContext';
 import { VoiceCommandProvider } from './context/VoiceCommandContext';
 import { api } from './services/api';
 import { NavSection } from './types/rahbar';
@@ -100,70 +102,77 @@ function WorkspaceShell() {
   };
 
   return (
-    <VoiceCommandProvider
-      handlers={{
-        onNavigate: setActive,
-        onNewChat: handleNewChat,
-        onOpenChatWithPrompt: (text) => handleOpenChatWithPrompt(text),
-        onToggleSidebar: handleToggleSidebar,
-        onScrollMain: handleScrollMain,
-        onMarkNotificationsRead: markAllNotificationsRead,
-      }}
+    <LiveVoiceProvider
+      activeSection={active}
+      onNavigate={setActive}
+      onSendToChat={(prompt) => handleOpenChatWithPrompt(prompt)}
     >
-      <div className="min-h-screen bg-[#070B14] text-slate-100 flex">
-        <Sidebar
-          active={active}
-          onSelect={setActive}
-          collapsed={sidebarCollapsed}
-          onToggleCollapse={() => setSidebarCollapsed((c) => !c)}
-        />
-
-        <div className="flex-1 flex flex-col min-w-0">
-          <TopBar
+      <VoiceCommandProvider
+        handlers={{
+          onNavigate: setActive,
+          onNewChat: handleNewChat,
+          onOpenChatWithPrompt: (text) => handleOpenChatWithPrompt(text),
+          onToggleSidebar: handleToggleSidebar,
+          onScrollMain: handleScrollMain,
+          onMarkNotificationsRead: markAllNotificationsRead,
+        }}
+      >
+        <div className="min-h-screen bg-[#070B14] text-slate-100 flex">
+          <Sidebar
             active={active}
             onSelect={setActive}
-            onNewChat={() => void handleNewChat()}
+            collapsed={sidebarCollapsed}
+            onToggleCollapse={() => setSidebarCollapsed((c) => !c)}
           />
 
-          <main ref={mainRef} className="flex-1 overflow-y-auto pb-16 lg:pb-4">
-            {active === 'home' && (
-              <HomeDashboard
-                onNavigate={setActive}
-                onOpenChatWithPrompt={handleOpenChatWithPrompt}
-                onOpenConversation={handleOpenConversation}
-              />
-            )}
-            {active === 'chat' && (
-              <AiChatView
-                initialConversationId={selectedConvId}
-                initialPrompt={pendingChatPrompt}
-                onConsumeInitialPrompt={() => setPendingChatPrompt(null)}
-              />
-            )}
-            {active === 'agents' && <AgentsView />}
-            {active === 'automation' && <AutomationView />}
-            {active === 'research' && <ResearchView />}
-            {active === 'creative' && <CreativeStudioView />}
-            {active === 'social' && <SocialMediaView />}
-            {active === 'communication' && <CommunicationView />}
-            {active === 'projects' && (
-              <ProjectsView
-                onNavigate={setActive}
-                onStartProjectChat={handleStartProjectChat}
-              />
-            )}
-            {active === 'files' && <FilesView />}
-            {active === 'calendar' && <CalendarView />}
-            {active === 'analytics' && <AnalyticsView />}
-            {active === 'connected-apps' && <ConnectedAppsView />}
-            {active === 'settings' && <SettingsView onNavigate={setActive} />}
-          </main>
-        </div>
+          <div className="flex-1 flex flex-col min-w-0">
+            <TopBar
+              active={active}
+              onSelect={setActive}
+              onNewChat={() => void handleNewChat()}
+            />
 
-        <BottomNav active={active} onSelect={setActive} />
-        <VoiceCommandHUD />
-      </div>
-    </VoiceCommandProvider>
+            <main ref={mainRef} className="flex-1 overflow-y-auto pb-16 lg:pb-4">
+              {active === 'home' && (
+                <HomeDashboard
+                  onNavigate={setActive}
+                  onOpenChatWithPrompt={handleOpenChatWithPrompt}
+                  onOpenConversation={handleOpenConversation}
+                />
+              )}
+              {active === 'chat' && (
+                <AiChatView
+                  initialConversationId={selectedConvId}
+                  initialPrompt={pendingChatPrompt}
+                  onConsumeInitialPrompt={() => setPendingChatPrompt(null)}
+                />
+              )}
+              {active === 'agents' && <AgentsView />}
+              {active === 'automation' && <AutomationView />}
+              {active === 'research' && <ResearchView />}
+              {active === 'creative' && <CreativeStudioView />}
+              {active === 'social' && <SocialMediaView />}
+              {active === 'communication' && <CommunicationView />}
+              {active === 'projects' && (
+                <ProjectsView
+                  onNavigate={setActive}
+                  onStartProjectChat={handleStartProjectChat}
+                />
+              )}
+              {active === 'files' && <FilesView />}
+              {active === 'calendar' && <CalendarView />}
+              {active === 'analytics' && <AnalyticsView />}
+              {active === 'connected-apps' && <ConnectedAppsView />}
+              {active === 'settings' && <SettingsView onNavigate={setActive} />}
+            </main>
+          </div>
+
+          <BottomNav active={active} onSelect={setActive} />
+          <VoiceCommandHUD />
+          <LiveCallOverlay />
+        </div>
+      </VoiceCommandProvider>
+    </LiveVoiceProvider>
   );
 }
 

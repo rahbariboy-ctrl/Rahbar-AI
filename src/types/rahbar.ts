@@ -273,6 +273,30 @@ export interface ResearchSession {
   createdAt: string;
 }
 
+export interface ImageEditPlan {
+  summary: string;
+  brightness: number;
+  contrast: number;
+  saturate: number;
+  hueRotate: number;
+  sepia: number;
+  grayscale: number;
+  blur: number;
+  warmth: number;
+  vignette: number;
+  tintColor: string | null;
+  tintOpacity: number;
+  rotation: 0 | 90 | 180 | 270;
+  flipH: boolean;
+  flipV: boolean;
+  cropAspect: 'original' | '1:1' | '16:9' | '9:16' | '4:5';
+  overlayText: string | null;
+  overlayPosition: 'top' | 'center' | 'bottom';
+  overlayColor: string;
+  overlayStyle: 'clean' | 'banner' | 'glow';
+  borderRadius: number;
+}
+
 export interface CreativeJob {
   id: string;
   userId: string;
@@ -283,6 +307,9 @@ export interface CreativeJob {
   status: 'drafted' | 'configuration_required' | 'completed' | 'failed';
   providerRequired: string;
   outputUrl: string | null;
+  sourceUrl?: string | null;
+  editMode?: 'photo' | 'vector' | null;
+  editPlan?: ImageEditPlan | null;
   createdAt: string;
 }
 

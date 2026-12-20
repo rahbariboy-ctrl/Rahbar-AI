@@ -354,10 +354,48 @@ export const api = {
     modality: 'image' | 'video' | 'audio';
     subType: string;
     prompt: string;
+    voice?: 'Kore' | 'Puck' | 'Charon' | 'Fenrir' | 'Zephyr';
   }) =>
     request<{ job: CreativeJob }>('/api/workspace/creative', {
       method: 'POST',
       body: JSON.stringify(payload),
+    }),
+
+  regenerateCreativeJob: (
+    id: string,
+    payload?: { voice?: 'Kore' | 'Puck' | 'Charon' | 'Fenrir' | 'Zephyr' }
+  ) =>
+    request<{ job: CreativeJob }>(`/api/workspace/creative/${id}/regenerate`, {
+      method: 'POST',
+      body: JSON.stringify(payload || {}),
+    }),
+
+  editCreativeImage: (payload: {
+    sourceBase64: string;
+    mimeType: string;
+    fileName?: string;
+    prompt: string;
+    editMode: 'photo' | 'vector';
+  }) =>
+    request<{ job: CreativeJob }>('/api/workspace/creative/edit-image', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  saveEditedCreativePng: (id: string, pngBase64: string) =>
+    request<{ job: CreativeJob }>(`/api/workspace/creative/${id}/edited-media`, {
+      method: 'PUT',
+      body: JSON.stringify({ pngBase64 }),
+    }),
+
+  deleteCreativeJob: (id: string) =>
+    request<{
+      ok: boolean;
+      supabaseConfigured?: boolean;
+      supabaseDeleted?: boolean;
+      supabaseError?: string;
+    }>(`/api/workspace/creative/${id}`, {
+      method: 'DELETE',
     }),
 
   // Social Media

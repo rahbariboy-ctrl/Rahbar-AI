@@ -16,7 +16,9 @@ import {
 } from 'lucide-react';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { StatusLabel } from '../components/common/StatusLabel';
+import { LiveVoiceButton } from '../components/live/LiveVoiceButton';
 import { useAuth } from '../context/AuthContext';
+import { useLiveVoice } from '../context/LiveVoiceContext';
 import { api, fileToBase64 } from '../services/api';
 import {
   ApiUsageRecord,
@@ -40,6 +42,7 @@ export function HomeDashboard({
   onOpenConversation,
 }: HomeDashboardProps) {
   const { profile, capabilities, notifications, refreshNotifications } = useAuth();
+  const { startCall, isOpen: liveOpen, status: liveStatus } = useLiveVoice();
   const [command, setCommand] = useState('');
   const [executing, setExecuting] = useState(false);
   const [commandError, setCommandError] = useState<string | null>(null);
@@ -281,6 +284,13 @@ export function HomeDashboard({
                 {listening ? <MicOff className="w-3.5 h-3.5" /> : <Mic className="w-3.5 h-3.5" />}
                 <span>{listening ? 'Stop Voice' : 'Voice Input'}</span>
               </button>
+              <LiveVoiceButton
+                size="sm"
+                label="Live Call"
+                active={liveOpen && (liveStatus === 'connected' || liveStatus === 'speaking' || liveStatus === 'connecting')}
+                onClick={() => void startCall({ context: 'home' })}
+                title="Start Live Voice Call"
+              />
             </div>
 
             <div className="flex items-center gap-2">

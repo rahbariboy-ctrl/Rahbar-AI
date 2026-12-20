@@ -17,6 +17,8 @@ import {
 } from 'lucide-react';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { MarkdownRenderer } from '../components/common/MarkdownRenderer';
+import { LiveVoiceButton } from '../components/live/LiveVoiceButton';
+import { useLiveVoice } from '../context/LiveVoiceContext';
 import { api, fileToBase64, getAuthHeaders, notifyUnauthorized } from '../services/api';
 import {
   ChatMessage,
@@ -58,6 +60,7 @@ export function AiChatView({
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [mobileHistoryOpen, setMobileHistoryOpen] = useState(false);
   const [listening, setListening] = useState(false);
+  const { startCall, isOpen: liveOpen, status: liveStatus } = useLiveVoice();
 
   const abortRef = useRef<AbortController | null>(null);
   const activeConvIdRef = useRef<string | null>(null);
@@ -820,7 +823,7 @@ export function AiChatView({
               </div>
             )}
 
-            <div className="flex items-end gap-2">
+            <div className="flex items-center gap-2">
               <input
                 ref={fileInputRef}
                 type="file"
@@ -831,27 +834,14 @@ export function AiChatView({
                 type="button"
                 onClick={() => fileInputRef.current?.click()}
                 disabled={uploading || streaming}
-                className="p-2 rounded-lg text-slate-400 hover:text-slate-100 hover:bg-slate-800/70 transition-colors"
+                className="p-2 rounded-lg text-slate-400 hover:text-slate-100 hover:bg-slate-800/70 transition-colors shrink-0"
                 aria-label="Attach file or image"
               >
                 <Paperclip className="w-4 h-4" />
               </button>
-              <button
-                type="button"
-                onClick={toggleVoiceInput}
-                disabled={streaming}
-                className={`p-2 rounded-lg transition-colors ${
-                  listening
-                    ? 'text-rose-400 bg-rose-950/50'
-                    : 'text-slate-400 hover:text-slate-100 hover:bg-slate-800/70'
-                }`}
-                aria-label={listening ? 'Stop voice dictation' : 'Voice dictation'}
-              >
-                {listening ? <MicOff className="w-4 h-4" /> : <Mic className="w-4 h-4" />}
-              </button>
 
               <textarea
-                rows={2}
+                rows={1}
                 value={inputText}
                 onChange={(e) => setInputText(e.target.value)}
                 onKeyDown={(e) => {
@@ -865,7 +855,28 @@ export function AiChatView({
                     ? 'Uploading attachment...'
                     : 'Message RAHBAR AI... (Shift+Enter for newline)'
                 }
-                className="flex-1 bg-transparent text-sm text-slate-100 placeholder-slate-500 resize-none py-1.5 focus:outline-none"
+                className="flex-1 bg-transparent text-sm text-slate-100 placeholder-slate-500 resize-none py-2 min-h-[38px] max-h-32 focus:outline-none"
+              />
+
+              <button
+                type="button"
+                onClick={toggleVoiceInput}
+                disabled={streaming}
+                className={`p-2 rounded-lg transition-colors shrink-0 ${
+                  listening
+                    ? 'text-rose-400 bg-rose-950/50'
+                    : 'text-slate-400 hover:text-slate-100 hover:bg-slate-800/70'
+                }`}
+                aria-label={listening ? 'Stop voice dictation' : 'Voice dictation'}
+              >
+                {listening ? <MicOff className="w-4 h-4" /> : <Mic className="w-4 h-4" />}
+              </button>
+
+              <LiveVoiceButton
+                size="sm"
+                active={liveOpen && (liveStatus === 'connected' || liveStatus === 'speaking' || liveStatus === 'connecting')}
+                onClick={() => void startCall({ context: 'chat' })}
+                title="Talk Live with RAHBAR AI"
               />
 
               {streaming ? (

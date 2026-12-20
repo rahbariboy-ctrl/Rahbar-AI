@@ -1,8 +1,10 @@
 import { Bell, Mic, MicOff, Plus } from 'lucide-react';
 import { useState } from 'react';
 import { useAuth } from '../../context/AuthContext';
+import { useLiveVoice } from '../../context/LiveVoiceContext';
 import { useVoiceCommands } from '../../context/VoiceCommandContext';
 import { NavSection } from '../../types/rahbar';
+import { LiveVoiceButton } from '../live/LiveVoiceButton';
 import { NAV_ITEMS } from './Sidebar';
 
 interface TopBarProps {
@@ -14,12 +16,14 @@ interface TopBarProps {
 export function TopBar({ active, onSelect, onNewChat }: TopBarProps) {
   const { notifications, markAllNotificationsRead } = useAuth();
   const { status, toggleListening } = useVoiceCommands();
+  const { isOpen: liveOpen, status: liveStatus, startCall } = useLiveVoice();
   const [notifOpen, setNotifOpen] = useState(false);
 
   const currentNav = NAV_ITEMS.find((n) => n.id === active);
   const unreadCount = notifications.filter((n) => !n.isRead).length;
   const isVoiceActive = status === 'listening' || status === 'recording';
   const isVoiceBusy = status === 'transcribing' || status === 'executing';
+  const isLiveActive = liveOpen && (liveStatus === 'connected' || liveStatus === 'speaking' || liveStatus === 'connecting');
 
   return (
     <header className="h-14 shrink-0 border-b border-slate-800/80 bg-[#070B14]/95 backdrop-blur-sm px-4 lg:px-6 flex items-center justify-between gap-8">
@@ -76,6 +80,13 @@ export function TopBar({ active, onSelect, onNewChat }: TopBarProps) {
 
       {/* Zone 3: Voice trigger + notification trigger + primary action */}
       <div className="flex items-center gap-2 sm:gap-3 shrink-0 relative">
+        <LiveVoiceButton
+          size="sm"
+          active={isLiveActive}
+          onClick={() => void startCall({ context: active })}
+          title="Start Live Voice Call"
+        />
+
         <button
           type="button"
           onClick={toggleListening}

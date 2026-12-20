@@ -4,7 +4,14 @@ import path from 'path';
 import { v4 as uuidv4 } from 'uuid';
 import { z } from 'zod';
 import { MediaAsset } from '../../src/types/rahbar.ts';
-import { generateGeminiText, runGroundedResearch } from '../services/ai/geminiAdapter.ts';
+import {
+  editImageAsSvgWithGemini,
+  generateGeminiText,
+  generateSpeechWavWithGemini,
+  generateSvgIllustrationWithGemini,
+  planImageEditWithGemini,
+  runGroundedResearch,
+} from '../services/ai/geminiAdapter.ts';
 import { AuthenticatedRequest, requireAuth } from '../services/auth.ts';
 import {
   getDatabaseSizeBytes,
@@ -16,6 +23,7 @@ import {
 } from '../services/database.ts';
 import { getEnvConfig } from '../config/env.ts';
 import {
+  deleteRowsFromSupabaseNow,
   getSupabaseSyncStatus,
   testAndSyncSupabaseNow,
 } from '../services/supabaseStore.ts';
@@ -228,42 +236,97 @@ router.get('/creative', (req: AuthenticatedRequest, res) => {
   });
 });
 
+async function buildCreativeJobOutput(params: {
+  userId: string;
+  jobId: string;
+  modality: 'image' | 'video' | 'audio';
+  subType: string;
+  prompt: string;
+  voice?: 'Kore' | 'Puck' | 'Charon' | 'Fenrir' | 'Zephyr';
+}) {
+  if (params.modality === 'image') {
+    const rendered = await generateSvgIllustrationWithGemini({
+      userId: params.userId,
+      subType: params.subType,
+      prompt: params.prompt,
+    });
+    const fileName = `creative_${params.jobId}.svg`;
+    fs.writeFileSync(path.join(UPLOADS_DIR, fileName), rendered.svg, 'utf8');
+    return {
+      generatedBrief: rendered.briefMarkdown,
+      status: 'completed' as const,
+      providerRequired: `Vector Illustration · ${rendered.modelUsed}`,
+      outputUrl: `/api/workspace/creative/${params.jobId}/media?type=svg`,
+    };
+  }
+
+  if (
+    params.modality === 'audio' &&
+    /text to speech|voiceover/i.test(params.subType)
+  ) {
+    const tts = await generateSpeechWavWithGemini({
+      userId: params.userId,
+      prompt: params.prompt,
+      subType: params.subType,
+      voice: params.voice,
+    });
+    const fileName = `creative_${params.jobId}.wav`;
+    fs.writeFileSync(path.join(UPLOADS_DIR, fileName), tts.wavBuffer);
+    return {
+      generatedBrief: `**Rendered Format:** WAV Audio (24kHz Mono 16-bit)  \n**Engine:** \`${tts.modelUsed}\` (Voice: \`${params.voice || 'Kore'}\`)  \n**Size:** ${(tts.wavBuffer.length / 1024).toFixed(1)} KB  \n\n> ${tts.scriptUsed}`,
+      status: 'completed' as const,
+      providerRequired: `Gemini TTS · ${tts.modelUsed}`,
+      outputUrl: `/api/workspace/creative/${params.jobId}/media?type=wav`,
+    };
+  }
+
+  const { text, modelUsed } = await generateGeminiText({
+    userId: params.userId,
+    systemInstruction:
+      params.modality === 'video'
+        ? `You are the RAHBAR Video Production Director for "${params.subType}". Create a concise, ready-to-shoot storyboard with Hook, timed scene table (Timestamp | Visual Shot | Camera Motion | Voiceover | Caption), pacing tips, and editing notes.`
+        : `You are the RAHBAR Audio Director for "${params.subType}". Provide a clear, actionable workflow specification and formatted output.`,
+    prompt: params.prompt,
+    operation: `creative_blueprint_${params.modality}`,
+  });
+
+  return {
+    generatedBrief: text,
+    status: 'completed' as const,
+    providerRequired: `Production Script · ${modelUsed}`,
+    outputUrl: null,
+  };
+}
+
 router.post('/creative', async (req: AuthenticatedRequest, res) => {
   const schema = z.object({
     modality: z.enum(['image', 'video', 'audio']),
     subType: z.string().min(1).max(80),
     prompt: z.string().min(2).max(2000),
+    voice: z.enum(['Kore', 'Puck', 'Charon', 'Fenrir', 'Zephyr']).optional(),
   });
   const parsed = schema.safeParse(req.body);
   if (!parsed.success) return res.status(400).json({ error: 'Prompt required.' });
 
-  const providerMap = {
-    image: 'Gemini Image / Paid Media Provider',
-    video: 'Gemini Omni Video / External Video Engine',
-    audio: 'Gemini TTS / Audio Synthesis Provider',
-  };
-
+  const jobId = uuidv4();
   try {
-    // Use Gemini text/creative direction to generate an actionable production specification/script
-    // while transparently marking direct binary media synthesis as Configuration Required unless enabled.
-    const { text } = await generateGeminiText({
+    const out = await buildCreativeJobOutput({
       userId: req.user!.id,
-      systemInstruction: `You are the RAHBAR Creative Studio Director for ${parsed.data.modality} (${parsed.data.subType}). Generate a structured production specification, prompt engineering blueprint, or timed script/voiceover cues ready for rendering.`,
+      jobId,
+      modality: parsed.data.modality,
+      subType: parsed.data.subType,
       prompt: parsed.data.prompt,
-      operation: `creative_blueprint_${parsed.data.modality}`,
+      voice: parsed.data.voice,
     });
 
     const db = getDb();
     const job = {
-      id: uuidv4(),
+      id: jobId,
       userId: req.user!.id,
       modality: parsed.data.modality,
       subType: parsed.data.subType,
       prompt: parsed.data.prompt,
-      generatedBrief: text,
-      status: 'configuration_required' as const,
-      providerRequired: providerMap[parsed.data.modality],
-      outputUrl: null,
+      ...out,
       createdAt: new Date().toISOString(),
     };
     db.creativeJobs.unshift(job);
@@ -271,9 +334,289 @@ router.post('/creative', async (req: AuthenticatedRequest, res) => {
     res.status(201).json({ job });
   } catch (err) {
     res.status(500).json({
-      error: err instanceof Error ? err.message : 'Creative blueprint generation failed.',
+      error: err instanceof Error ? err.message : 'Creative generation failed.',
     });
   }
+});
+
+router.post('/creative/:id/regenerate', async (req: AuthenticatedRequest, res) => {
+  const db = getDb();
+  const job = db.creativeJobs.find(
+    (j) => j.id === req.params.id && j.userId === req.user!.id
+  );
+  if (!job) return res.status(404).json({ error: 'Creative Studio job not found.' });
+
+  const voiceSchema = z.enum(['Kore', 'Puck', 'Charon', 'Fenrir', 'Zephyr']).optional();
+  const voiceParsed = voiceSchema.safeParse(req.body?.voice);
+
+  try {
+    const out = await buildCreativeJobOutput({
+      userId: req.user!.id,
+      jobId: job.id,
+      modality: job.modality,
+      subType: job.subType,
+      prompt: job.prompt,
+      voice: voiceParsed.success ? voiceParsed.data : undefined,
+    });
+    job.generatedBrief = out.generatedBrief;
+    job.status = out.status;
+    job.providerRequired = out.providerRequired;
+    job.outputUrl = out.outputUrl;
+    saveDb();
+    res.json({ job });
+  } catch (err) {
+    res.status(500).json({
+      error: err instanceof Error ? err.message : 'Failed to regenerate item.',
+    });
+  }
+});
+
+const ALLOWED_IMAGE_MIME_TO_EXT: Record<string, string> = {
+  'image/png': 'png',
+  'image/jpeg': 'jpg',
+  'image/jpg': 'jpg',
+  'image/webp': 'webp',
+  'image/svg+xml': 'svg',
+};
+
+function findCreativeSourceFile(jobId: string): { filePath: string; mimeType: string } | null {
+  const baseId = path.basename(jobId);
+  for (const [mime, ext] of Object.entries(ALLOWED_IMAGE_MIME_TO_EXT)) {
+    const candidate = path.resolve(UPLOADS_DIR, `creative_${baseId}_src.${ext}`);
+    if (fs.existsSync(candidate)) {
+      return { filePath: candidate, mimeType: mime === 'image/jpg' ? 'image/jpeg' : mime };
+    }
+  }
+  return null;
+}
+
+function removeCreativeFilesForJob(jobId: string) {
+  const baseId = path.basename(jobId);
+  const candidates = [
+    `creative_${baseId}.svg`,
+    `creative_${baseId}.wav`,
+    `creative_${baseId}.png`,
+    `creative_${baseId}.jpg`,
+    `creative_${baseId}.webp`,
+    `creative_${baseId}_src.png`,
+    `creative_${baseId}_src.jpg`,
+    `creative_${baseId}_src.webp`,
+    `creative_${baseId}_src.svg`,
+  ];
+  for (const name of candidates) {
+    const full = path.resolve(UPLOADS_DIR, name);
+    if (fs.existsSync(full)) {
+      try {
+        fs.unlinkSync(full);
+      } catch {
+        // Ignore transient unlink errors
+      }
+    }
+  }
+}
+
+router.post('/creative/edit-image', async (req: AuthenticatedRequest, res) => {
+  const schema = z.object({
+    sourceBase64: z.string().min(20).max(16_000_000),
+    mimeType: z.string().min(5).max(60),
+    fileName: z.string().max(180).optional().default('uploaded-image'),
+    prompt: z.string().min(2).max(2000),
+    editMode: z.enum(['photo', 'vector']).optional().default('photo'),
+  });
+  const parsed = schema.safeParse(req.body);
+  if (!parsed.success) {
+    return res.status(400).json({ error: 'Valid image file and edit prompt are required (max 10MB).' });
+  }
+
+  const normalizedMime = parsed.data.mimeType.toLowerCase();
+  const ext = ALLOWED_IMAGE_MIME_TO_EXT[normalizedMime];
+  if (!ext) {
+    return res.status(400).json({ error: 'Unsupported image format. Please upload PNG, JPG, WebP, or SVG.' });
+  }
+
+  const cleanBase64 = parsed.data.sourceBase64.includes(',')
+    ? parsed.data.sourceBase64.split(',')[1]
+    : parsed.data.sourceBase64;
+  const buffer = Buffer.from(cleanBase64, 'base64');
+  if (buffer.length > 10 * 1024 * 1024) {
+    return res.status(400).json({ error: 'Image is too large. Maximum size is 10MB.' });
+  }
+
+  const jobId = uuidv4();
+  const sourceFileName = `creative_${jobId}_src.${ext}`;
+  fs.writeFileSync(path.join(UPLOADS_DIR, sourceFileName), buffer);
+
+  try {
+    const db = getDb();
+    const apiMime = normalizedMime === 'image/jpg' ? 'image/jpeg' : normalizedMime;
+
+    if (parsed.data.editMode === 'vector') {
+      const restyled = await editImageAsSvgWithGemini({
+        userId: req.user!.id,
+        base64Image: cleanBase64,
+        mimeType: apiMime,
+        prompt: parsed.data.prompt,
+      });
+      fs.writeFileSync(path.join(UPLOADS_DIR, `creative_${jobId}.svg`), restyled.svg, 'utf8');
+
+      const job = {
+        id: jobId,
+        userId: req.user!.id,
+        modality: 'image' as const,
+        subType: 'Image Edit (Vector)',
+        prompt: parsed.data.prompt,
+        generatedBrief: restyled.briefMarkdown,
+        status: 'completed' as const,
+        providerRequired: `Vector Edit · ${restyled.modelUsed}`,
+        outputUrl: `/api/workspace/creative/${jobId}/media?type=svg`,
+        sourceUrl: `/api/workspace/creative/${jobId}/media?variant=source`,
+        editMode: 'vector' as const,
+        editPlan: null,
+        createdAt: new Date().toISOString(),
+      };
+      db.creativeJobs.unshift(job);
+      saveDb();
+      return res.status(201).json({ job });
+    }
+
+    // Photo Edit mode: Gemini Vision generates precise edit plan JSON; client renders crisp PNG and persists it
+    const planned = await planImageEditWithGemini({
+      userId: req.user!.id,
+      base64Image: cleanBase64,
+      mimeType: apiMime,
+      prompt: parsed.data.prompt,
+    });
+
+    const job = {
+      id: jobId,
+      userId: req.user!.id,
+      modality: 'image' as const,
+      subType: 'Image Edit (Photo)',
+      prompt: parsed.data.prompt,
+      generatedBrief: planned.briefMarkdown,
+      status: 'completed' as const,
+      providerRequired: `Photo Edit · ${planned.modelUsed}`,
+      outputUrl: `/api/workspace/creative/${jobId}/media?variant=source`,
+      sourceUrl: `/api/workspace/creative/${jobId}/media?variant=source`,
+      editMode: 'photo' as const,
+      editPlan: planned.editPlan,
+      createdAt: new Date().toISOString(),
+    };
+    db.creativeJobs.unshift(job);
+    saveDb();
+    return res.status(201).json({ job });
+  } catch (err) {
+    removeCreativeFilesForJob(jobId);
+    return res.status(500).json({
+      error: err instanceof Error ? err.message : 'Image editing failed.',
+    });
+  }
+});
+
+router.put('/creative/:id/edited-media', (req: AuthenticatedRequest, res) => {
+  const schema = z.object({
+    pngBase64: z.string().min(20).max(18_000_000),
+  });
+  const parsed = schema.safeParse(req.body);
+  if (!parsed.success) {
+    return res.status(400).json({ error: 'Valid edited PNG payload required.' });
+  }
+
+  const db = getDb();
+  const job = db.creativeJobs.find(
+    (j) => j.id === req.params.id && j.userId === req.user!.id
+  );
+  if (!job) return res.status(404).json({ error: 'Creative Studio job not found.' });
+
+  const cleanBase64 = parsed.data.pngBase64.includes(',')
+    ? parsed.data.pngBase64.split(',')[1]
+    : parsed.data.pngBase64;
+  const buffer = Buffer.from(cleanBase64, 'base64');
+  const outName = `creative_${path.basename(job.id)}.png`;
+  fs.writeFileSync(path.join(UPLOADS_DIR, outName), buffer);
+
+  job.outputUrl = `/api/workspace/creative/${job.id}/media?type=png&v=${Date.now()}`;
+  job.status = 'completed';
+  saveDb();
+  return res.json({ job });
+});
+
+router.delete('/creative/:id', async (req: AuthenticatedRequest, res) => {
+  const db = getDb();
+  const idx = db.creativeJobs.findIndex(
+    (j) => j.id === req.params.id && j.userId === req.user!.id
+  );
+  if (idx === -1) {
+    return res.status(404).json({ error: 'Creative Studio item not found.' });
+  }
+  const [removed] = db.creativeJobs.splice(idx, 1);
+  removeCreativeFilesForJob(removed.id);
+  saveDb();
+
+  const supaResult = await deleteRowsFromSupabaseNow('creativeJobs', [removed.id]);
+  recordAuditLog(
+    req.user!.id,
+    'CREATIVE_JOB_DELETED',
+    'creative_job',
+    removed.id,
+    removed.prompt.slice(0, 120)
+  );
+  res.json({
+    ok: true,
+    supabaseConfigured: supaResult.configured,
+    supabaseDeleted: supaResult.deleted,
+    supabaseError: supaResult.error,
+  });
+});
+
+router.get('/creative/:id/media', (req: AuthenticatedRequest, res) => {
+  const db = getDb();
+  const job = db.creativeJobs.find(
+    (j) => j.id === req.params.id && j.userId === req.user!.id
+  );
+  if (!job) return res.status(404).json({ error: 'Media item not found.' });
+
+  const variant = String(req.query.variant || '');
+  const requestedType = String(req.query.type || '');
+  const baseId = path.basename(job.id);
+
+  if (variant === 'source') {
+    const src = findCreativeSourceFile(job.id);
+    if (!src) return res.status(404).json({ error: 'Original source image not found.' });
+    res.setHeader('Content-Type', src.mimeType);
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    if (src.mimeType === 'image/svg+xml') {
+      res.setHeader('Content-Security-Policy', "default-src 'none'; style-src 'unsafe-inline'");
+    }
+    res.setHeader('Cache-Control', 'private, max-age=3600');
+    return fs.createReadStream(src.filePath).pipe(res);
+  }
+
+  const pngPath = path.resolve(UPLOADS_DIR, `creative_${baseId}.png`);
+  const svgPath = path.resolve(UPLOADS_DIR, `creative_${baseId}.svg`);
+  const wavPath = path.resolve(UPLOADS_DIR, `creative_${baseId}.wav`);
+
+  if ((requestedType === 'png' || !requestedType) && fs.existsSync(pngPath)) {
+    res.setHeader('Content-Type', 'image/png');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Cache-Control', 'private, max-age=3600');
+    return fs.createReadStream(pngPath).pipe(res);
+  }
+  if ((requestedType === 'svg' || !requestedType) && fs.existsSync(svgPath)) {
+    res.setHeader('Content-Type', 'image/svg+xml; charset=utf-8');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Content-Security-Policy', "default-src 'none'; style-src 'unsafe-inline'");
+    res.setHeader('Cache-Control', 'private, max-age=3600');
+    return fs.createReadStream(svgPath).pipe(res);
+  }
+  if ((requestedType === 'wav' || !requestedType) && fs.existsSync(wavPath)) {
+    res.setHeader('Content-Type', 'audio/wav');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Cache-Control', 'private, max-age=3600');
+    return fs.createReadStream(wavPath).pipe(res);
+  }
+
+  return res.status(404).json({ error: 'Rendered media file not found.' });
 });
 
 // ─── Social Media Manager ─────────────────────────────────────────────────────

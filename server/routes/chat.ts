@@ -14,6 +14,7 @@ import {
 } from '../services/ai/modelRouter.ts';
 import { AuthenticatedRequest, requireAuth } from '../services/auth.ts';
 import { getDb, saveDb } from '../services/database.ts';
+import { deleteRowsFromSupabaseNow } from '../services/supabaseStore.ts';
 
 const router = express.Router();
 router.use(requireAuth);
@@ -143,7 +144,7 @@ router.patch('/conversations/:id', (req: AuthenticatedRequest, res) => {
   res.json({ conversation: conv });
 });
 
-router.delete('/conversations/:id', (req: AuthenticatedRequest, res) => {
+router.delete('/conversations/:id', async (req: AuthenticatedRequest, res) => {
   const db = getDb();
   const idx = db.conversations.findIndex(
     (c) => c.id === req.params.id && c.userId === req.user!.id
@@ -151,10 +152,24 @@ router.delete('/conversations/:id', (req: AuthenticatedRequest, res) => {
   if (idx === -1) {
     return res.status(404).json({ error: 'Conversation not found.' });
   }
+  const convId = req.params.id;
+  const removedMsgIds = db.messages
+    .filter((m) => m.conversationId === convId)
+    .map((m) => m.id);
   db.conversations.splice(idx, 1);
-  db.messages = db.messages.filter((m) => m.conversationId !== req.params.id);
+  db.messages = db.messages.filter((m) => m.conversationId !== convId);
   saveDb();
-  res.json({ ok: true });
+
+  if (removedMsgIds.length > 0) {
+    await deleteRowsFromSupabaseNow('messages', removedMsgIds);
+  }
+  const supaConv = await deleteRowsFromSupabaseNow('conversations', [convId]);
+  res.json({
+    ok: true,
+    supabaseConfigured: supaConv.configured,
+    supabaseDeleted: supaConv.deleted,
+    supabaseError: supaConv.error,
+  });
 });
 
 router.post('/stream', async (req: AuthenticatedRequest, res) => {

@@ -1,4 +1,5 @@
 import express from 'express';
+import http from 'http';
 import path from 'path';
 import { createServer as createViteServer } from 'vite';
 import { getEnvConfig, getSystemCapabilities } from './server/config/env.ts';
@@ -9,6 +10,7 @@ import tasksRouter from './server/routes/tasks.ts';
 import workspaceRouter from './server/routes/workspace.ts';
 import { rateLimit } from './server/services/auth.ts';
 import { initDatabase } from './server/services/database.ts';
+import { attachLiveWebSocketServer } from './server/services/liveBridge.ts';
 import { startSchedulerWorker } from './server/services/scheduler.ts';
 
 async function startServer() {
@@ -75,7 +77,10 @@ async function startServer() {
     app.use(vite.middlewares);
   }
 
-  app.listen(port, '0.0.0.0', () => {
+  const server = http.createServer(app);
+  attachLiveWebSocketServer(server);
+
+  server.listen(port, '0.0.0.0', () => {
     console.log(`RAHBAR AI Operating System listening on http://0.0.0.0:${port}`);
   });
 }
