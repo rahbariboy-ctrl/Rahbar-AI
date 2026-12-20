@@ -14,7 +14,11 @@ import {
   syncConnectedAccountsForUser,
   UPLOADS_DIR,
 } from '../services/database.ts';
-import { getSupabaseSyncStatus } from '../services/supabaseStore.ts';
+import { getEnvConfig } from '../config/env.ts';
+import {
+  getSupabaseSyncStatus,
+  testAndSyncSupabaseNow,
+} from '../services/supabaseStore.ts';
 
 const router = express.Router();
 router.use(requireAuth);
@@ -589,6 +593,85 @@ router.get('/storage-stats', (req: AuthenticatedRequest, res) => {
       auditLogs: db.auditLogs.filter((x) => x.userId === uid).length,
     },
   });
+});
+
+router.get('/integrations/setup', (req: AuthenticatedRequest, res) => {
+  const cfg = getEnvConfig();
+  const db = getDb();
+  const uid = req.user!.id;
+  const totalBytes = getDatabaseSizeBytes();
+
+  res.json({
+    databaseMode: cfg.hasSupabase ? 'supabase_postgresql' : 'local_persistent_store',
+    schemaFileName: 'supabase/migrations/002_rahbar_compact_supabase.sql',
+    totalBytes,
+    totalKb: Number((totalBytes / 1024).toFixed(2)),
+    totalTables: 21,
+    totalRecordsForUser:
+      db.projects.filter((x) => x.userId === uid).length +
+      db.conversations.filter((x) => x.userId === uid).length +
+      db.messages.filter((x) => x.userId === uid).length +
+      db.agents.filter((x) => x.userId === uid).length +
+      db.agentRuns.filter((x) => x.userId === uid).length +
+      db.tasks.filter((x) => x.userId === uid).length +
+      db.scheduledTasks.filter((x) => x.userId === uid).length +
+      db.taskApprovals.filter((x) => x.userId === uid).length +
+      db.mediaAssets.filter((x) => x.userId === uid).length +
+      db.memories.filter((x) => x.userId === uid).length +
+      db.researchSessions.filter((x) => x.userId === uid).length +
+      db.creativeJobs.filter((x) => x.userId === uid).length +
+      db.socialDrafts.filter((x) => x.userId === uid).length +
+      db.verifiedContacts.filter((x) => x.userId === uid).length +
+      db.communicationDrafts.filter((x) => x.userId === uid).length +
+      db.notifications.filter((x) => x.userId === uid).length +
+      db.apiUsage.filter((x) => x.userId === uid).length +
+      db.auditLogs.filter((x) => x.userId === uid).length,
+    supabase: getSupabaseSyncStatus(),
+    envChecklist: {
+      GEMINI_API_KEY: cfg.hasGemini,
+      SUPABASE_URL: cfg.hasSupabaseUrl,
+      SUPABASE_ANON_KEY: cfg.hasSupabaseAnonKey,
+      SUPABASE_SERVICE_ROLE_KEY: cfg.hasSupabaseServiceKey,
+      SESSION_SECRET: cfg.hasCustomSessionSecret,
+      APP_URL: cfg.hasAppUrl,
+      OPENAI_API_KEY: false,
+      ANTHROPIC_API_KEY: false,
+      PERPLEXITY_API_KEY: false,
+    },
+  });
+});
+
+router.get('/supabase-schema', (_req: AuthenticatedRequest, res) => {
+  const schemaPath = path.resolve(
+    process.cwd(),
+    'supabase',
+    'migrations',
+    '002_rahbar_compact_supabase.sql'
+  );
+  if (!fs.existsSync(schemaPath)) {
+    return res.status(404).json({ error: 'Compact Supabase SQL schema file not found.' });
+  }
+  const sql = fs.readFileSync(schemaPath, 'utf8');
+  res.json({
+    fileName: '002_rahbar_compact_supabase.sql',
+    tableCount: 21,
+    sizeBytes: Buffer.byteLength(sql, 'utf8'),
+    sql,
+  });
+});
+
+router.post('/supabase/sync', async (req: AuthenticatedRequest, res) => {
+  const db = getDb();
+  const result = await testAndSyncSupabaseNow(db);
+  syncConnectedAccountsForUser(req.user!.id);
+  recordAuditLog(
+    req.user!.id,
+    result.ok ? 'SUPABASE_SYNC_OK' : 'SUPABASE_SYNC_CHECK_FAILED',
+    'integration',
+    'supabase',
+    result.message.slice(0, 200)
+  );
+  res.status(result.ok ? 200 : 422).json(result);
 });
 
 export default router;

@@ -156,7 +156,7 @@ function WorkspaceShell() {
             {active === 'calendar' && <CalendarView />}
             {active === 'analytics' && <AnalyticsView />}
             {active === 'connected-apps' && <ConnectedAppsView />}
-            {active === 'settings' && <SettingsView />}
+            {active === 'settings' && <SettingsView onNavigate={setActive} />}
           </main>
         </div>
 

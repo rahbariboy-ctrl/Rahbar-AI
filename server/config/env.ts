@@ -6,19 +6,35 @@ dotenv.config();
 export function getEnvConfig() {
   const geminiKey = (process.env.GEMINI_API_KEY || '').trim();
   const supabaseUrl = (process.env.SUPABASE_URL || '').trim().replace(/\/+$/, '');
+  const supabaseAnonKey = (process.env.SUPABASE_ANON_KEY || '').trim();
   const supabaseServiceKey = (process.env.SUPABASE_SERVICE_ROLE_KEY || '').trim();
+  const rawSessionSecret = (process.env.SESSION_SECRET || '').trim();
+  const rawAppUrl = (process.env.APP_URL || '').trim();
   const sessionSecret =
-    (process.env.SESSION_SECRET || '').trim() ||
-    'rahbar-ai-local-session-signing-key-change-in-prod';
+    rawSessionSecret || 'rahbar-ai-local-session-signing-key-change-in-prod';
+
+  const hasSupabaseUrl = Boolean(supabaseUrl);
+  const hasSupabaseAnonKey = Boolean(supabaseAnonKey);
+  const hasSupabaseServiceKey = Boolean(supabaseServiceKey);
+  const hasCustomSessionSecret = Boolean(
+    rawSessionSecret &&
+      rawSessionSecret !== 'CHANGE_ME_TO_A_RANDOM_64_CHAR_HEX_STRING'
+  );
+  const hasAppUrl = Boolean(rawAppUrl && rawAppUrl !== 'MY_APP_URL');
 
   return {
     port: Number(process.env.PORT || 3000),
-    appUrl: (process.env.APP_URL || 'http://localhost:3000').trim(),
+    appUrl: hasAppUrl ? rawAppUrl : 'http://localhost:3000',
+    hasAppUrl,
+    hasCustomSessionSecret,
     hasGemini: Boolean(geminiKey && geminiKey !== 'MY_GEMINI_API_KEY'),
     hasOpenAI: false,
     hasAnthropic: false,
     hasPerplexity: false,
-    hasSupabase: Boolean(supabaseUrl && supabaseServiceKey),
+    hasSupabaseUrl,
+    hasSupabaseAnonKey,
+    hasSupabaseServiceKey,
+    hasSupabase: hasSupabaseUrl && hasSupabaseServiceKey,
     supabaseUrl,
     supabaseServiceKey,
     geminiKey,

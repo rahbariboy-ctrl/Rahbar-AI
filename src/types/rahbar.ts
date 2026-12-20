@@ -364,3 +364,37 @@ export interface SystemCapabilities {
   databaseMode: 'local_persistent_store' | 'supabase_postgresql';
   supabaseConfigured: boolean;
 }
+
+export interface SupabaseSyncStatus {
+  configured: boolean;
+  status: 'local_only' | 'syncing' | 'synced' | 'error';
+  lastSyncedAt: string | null;
+  lastError: string | null;
+  lastTransferredBytes: number;
+}
+
+export interface IntegrationSetupResponse {
+  databaseMode: 'local_persistent_store' | 'supabase_postgresql';
+  schemaFileName: string;
+  totalBytes: number;
+  totalKb: number;
+  totalTables: number;
+  totalRecordsForUser: number;
+  supabase: SupabaseSyncStatus;
+  envChecklist: Record<string, boolean>;
+}
+
+export interface SupabaseSchemaResponse {
+  fileName: string;
+  tableCount: number;
+  sizeBytes: number;
+  sql: string;
+}
+
+export interface SupabaseSyncTestResponse {
+  ok: boolean;
+  message: string;
+  latencyMs: number;
+  missingVars: string[];
+  supabase: SupabaseSyncStatus;
+}

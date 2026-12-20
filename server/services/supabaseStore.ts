@@ -838,3 +838,90 @@ export function scheduleSupabaseSync(db: RahbarDatabase): void {
     }
   }, 200);
 }
+
+export interface SupabaseSyncTestResult {
+  ok: boolean;
+  message: string;
+  latencyMs: number;
+  missingVars: string[];
+  supabase: SupabaseSyncStatus;
+}
+
+export async function testAndSyncSupabaseNow(
+  db: RahbarDatabase
+): Promise<SupabaseSyncTestResult> {
+  const cfg = getEnvConfig();
+  const missingVars: string[] = [];
+  if (!cfg.hasSupabaseUrl) missingVars.push('SUPABASE_URL');
+  if (!cfg.hasSupabaseServiceKey) missingVars.push('SUPABASE_SERVICE_ROLE_KEY');
+
+  if (missingVars.length > 0) {
+    return {
+      ok: false,
+      message: `Configuration Required: Missing ${missingVars.join(' and ')} in server secrets.`,
+      latencyMs: 0,
+      missingVars,
+      supabase: getSupabaseSyncStatus(),
+    };
+  }
+
+  const startedAt = Date.now();
+  try {
+    const pingRes = await supabaseFetch('profiles?select=id&limit=1', {
+      method: 'GET',
+      headers: getHeaders(),
+    });
+    if (!pingRes.ok) {
+      const errText = await pingRes.text().catch(() => '');
+      const msg =
+        pingRes.status === 404
+          ? 'Connected to Supabase, but table "profiles" was not found. Run 002_rahbar_compact_supabase.sql in Supabase SQL Editor first.'
+          : `Supabase check failed (${pingRes.status}): ${errText.slice(0, 160)}`;
+      syncState.status = 'error';
+      syncState.lastError = msg;
+      return {
+        ok: false,
+        message: msg,
+        latencyMs: Date.now() - startedAt,
+        missingVars: [],
+        supabase: getSupabaseSyncStatus(),
+      };
+    }
+
+    if (syncTimer) {
+      clearTimeout(syncTimer);
+      syncTimer = null;
+    }
+    pendingDbRef = null;
+    await flushDiffToSupabase(db);
+    const finalStatus = getSupabaseSyncStatus();
+    if (finalStatus.status === 'error') {
+      return {
+        ok: false,
+        message: finalStatus.lastError || 'Supabase sync failed.',
+        latencyMs: Date.now() - startedAt,
+        missingVars: [],
+        supabase: finalStatus,
+      };
+    }
+
+    return {
+      ok: true,
+      message: `Supabase connected and synced (${finalStatus.lastTransferredBytes} bytes transferred).`,
+      latencyMs: Date.now() - startedAt,
+      missingVars: [],
+      supabase: finalStatus,
+    };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : 'Unable to reach Supabase endpoint.';
+    syncState.status = 'error';
+    syncState.lastError = msg;
+    return {
+      ok: false,
+      message: msg,
+      latencyMs: Date.now() - startedAt,
+      missingVars: [],
+      supabase: getSupabaseSyncStatus(),
+    };
+  }
+}

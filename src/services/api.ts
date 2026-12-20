@@ -16,6 +16,8 @@ import {
   ResearchSession,
   ScheduledTask,
   SocialDraft,
+  SupabaseSchemaResponse,
+  SupabaseSyncTestResponse,
   SystemCapabilities,
   TaskApproval,
   TaskItem,
@@ -23,6 +25,7 @@ import {
   UserPreferences,
   UserProfile,
   VerifiedContact,
+  IntegrationSetupResponse,
 } from '../types/rahbar';
 
 const TOKEN_STORAGE_KEY = 'rahbar_auth_token';
@@ -433,6 +436,29 @@ export const api = {
 
   getConnectedApps: () =>
     request<{ accounts: ConnectedAccount[] }>('/api/workspace/connected-apps'),
+
+  getIntegrationSetup: () =>
+    request<IntegrationSetupResponse>('/api/workspace/integrations/setup'),
+
+  getSupabaseSchema: () =>
+    request<SupabaseSchemaResponse>('/api/workspace/supabase-schema'),
+
+  syncSupabaseNow: async (): Promise<SupabaseSyncTestResponse> => {
+    const res = await fetch('/api/workspace/supabase/sync', {
+      method: 'POST',
+      credentials: 'include',
+      headers: {
+        'Content-Type': 'application/json',
+        ...getAuthHeaders(),
+      },
+    });
+    if (res.status === 401) {
+      notifyUnauthorized();
+      throw new Error('Authentication required.');
+    }
+    const data = (await res.json()) as SupabaseSyncTestResponse;
+    return data;
+  },
 
   getAnalytics: () =>
     request<{ usage: ApiUsageRecord[]; auditLogs: AuditLogEntry[] }>(

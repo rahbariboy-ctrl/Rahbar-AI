@@ -1,11 +1,15 @@
-import { Download, LogOut, Plus, Save, Trash2 } from 'lucide-react';
+import { Download, LogOut, Plug, Plus, Save, Trash2 } from 'lucide-react';
 import React, { useEffect, useState } from 'react';
 import { StatusLabel } from '../components/common/StatusLabel';
 import { useAuth } from '../context/AuthContext';
 import { api } from '../services/api';
-import { MemoryItem } from '../types/rahbar';
+import { MemoryItem, NavSection } from '../types/rahbar';
 
-export function SettingsView() {
+interface SettingsViewProps {
+  onNavigate?: (section: NavSection) => void;
+}
+
+export function SettingsView({ onNavigate }: SettingsViewProps) {
   const {
     profile,
     preferences,
@@ -427,11 +431,24 @@ export function SettingsView() {
               Security, Storage & Data Management
             </h2>
             <p className="text-xs text-slate-400 mt-1">
-              Persistence mode: <span className="font-mono text-slate-200">{capabilities?.databaseMode}</span>. Schema migration for Supabase PostgreSQL + RLS is bundled in <span className="font-mono">supabase/migrations/001_phase1_schema.sql</span>.
+              Persistence mode:{' '}
+              <span className="font-mono text-slate-200">{capabilities?.databaseMode}</span>. Compact 21-table schema migration for Supabase PostgreSQL + RLS is bundled in{' '}
+              <span className="font-mono text-slate-300">supabase/migrations/002_rahbar_compact_supabase.sql</span>.
             </p>
           </div>
 
           <div className="flex flex-wrap gap-3">
+            {onNavigate && (
+              <button
+                type="button"
+                onClick={() => onNavigate('connected-apps')}
+                className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-500 text-xs font-medium text-white"
+              >
+                <Plug className="w-3.5 h-3.5" />
+                <span>Open Supabase & Integration Setup</span>
+              </button>
+            )}
+
             <button
               type="button"
               onClick={handleExport}
